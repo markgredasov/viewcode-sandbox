@@ -3,17 +3,21 @@ version: '3'
 dotenv: ['.env']
 
 includes:
-  db: ./taskfiles/Database.yaml
   migrate: ./taskfiles/Migrate.yaml
   lint: ./taskfiles/Lint.yaml
   app: ./taskfiles/App.yaml
+  proto: ./taskfiles/Proto.yaml
 
 vars:
   GO_VERSION: '1.27.0'
   GOLANGCI_LINT_VERSION: 'v2.12.2'
+  EASYP_VERSION: 'v0.17.0'
+  PROTOC_GEN_VALIDATE_VERSION: 'v1.3.3'
 
   BIN_DIR: '{{.ROOT_DIR}}/bin'
   GOLANGCI_LINT: '{{.BIN_DIR}}/golangci-lint'
+  EASYP: '{{.BIN_DIR}}/easyp'
+  PROTOC_GEN_VALIDATE: '{{.BIN_DIR}}/protoc-gen-validate'
   
   LOGGER_LEVEL: DEBUG
 
@@ -27,4 +31,4 @@ vars:
 
 env:
   PROJECT_ROOT: '{{.PROJECT_ROOT}}'
-  SANDBOX_DOCKER_CONFIG_LANGUAGES_FILEPATH: '{{.PROJECT_ROOT}}/config_images.yaml'
+  SANDBOX_LANGUAGES_CONFIG_FILEPATH: '{{.PROJECT_ROOT}}/config_images.yaml'

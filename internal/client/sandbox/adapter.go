@@ -1,81 +1,134 @@
-package sandbox
+package sandboxclient
 
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"time"
 
-	sandboxconfig "github.com/markgredasov/viewcode-sandbox/internal/client/sandbox/config"
-	errs "github.com/markgredasov/viewcode-sandbox/internal/errors"
-	"github.com/markgredasov/viewcode-sandbox/internal/model"
-	"github.com/markgredasov/viewcode-sandbox/internal/model/execution"
+	errs "github.com/markgredasov/viewcode-platform/errors"
+	"github.com/markgredasov/viewcode-platform/logger"
+	"github.com/moby/moby/client"
+
+	"github.com/markgredasov/viewcode-sandbox/internal/domain/execution"
 )
 
-var languageModelToExecutionLanguage = map[model.Language]string{
-	model.LanguageGo:         "go",
-	model.LanguagePython:     "python3",
-	model.LanguageJava:       "java",
-	model.LanguageCpp:        "cpp",
-	model.LanguageCSharp:     "csharp",
-	model.LanguageJavaScript: "js",
-	model.LanguageTypeScript: "ts",
-	model.LanguageKotlin:     "ko",
-	model.LanguageSwift:      "sw",
-	model.LanguageRust:       "rust",
-}
-
-var executionLanguageToLanguageModel = map[string]model.Language{
-	"go":      model.LanguageGo,
-	"python3": model.LanguagePython,
-	"java":    model.LanguageJava,
-	"cpp":     model.LanguageCpp,
-	"csharp":  model.LanguageCSharp,
-	"js":      model.LanguageJavaScript,
-	"ts":      model.LanguageTypeScript,
-	"ko":      model.LanguageKotlin,
-	"sw":      model.LanguageSwift,
-	"rust":    model.LanguageRust,
-}
+const workDirPattern = "run-*"
 
 type Adapter struct {
-	sandbox *sandbox
+	cfg    Config
+	docker *client.Client
 }
 
-func NewAdapter(config sandboxconfig.Config) (*Adapter, error) {
-	sandbox, err := newSandbox(config)
+func New(ctx context.Context, cfg Config) (*Adapter, error) {
+	if err := cfg.validate(); err != nil {
+		return nil, fmt.Errorf("sandbox settings: %w", err)
+	}
+
+	if err := os.MkdirAll(cfg.WorkRoot, 0o755); err != nil { //nolint:gosec // права разрещены
+		return nil, fmt.Errorf("create work root: %w", err)
+	}
+
+	docker, err := client.New(client.FromEnv)
 	if err != nil {
-		return nil, fmt.Errorf("new adapter: %w", err)
+		return nil, fmt.Errorf("create docker client: %w", err)
+	}
+
+	pingCtx, cancel := context.WithTimeout(ctx, time.Second*5)
+	defer cancel()
+
+	if _, err := docker.Ping(pingCtx, client.PingOptions{}); err != nil {
+		return nil, fmt.Errorf("ping docker client: %w", err)
 	}
 
 	return &Adapter{
-		sandbox: sandbox,
+		docker: docker,
+		cfg:    cfg,
 	}, nil
 }
 
-func (a *Adapter) RunTests(
-	ctx context.Context,
-	code model.Code,
-	tests model.Verification,
-) (execution.ExecutionResult, error) {
-	language, ok := languageModelToExecutionLanguage[tests.Language]
+func (a *Adapter) Run(ctx context.Context, req execution.Request) (execution.RawResults, error) {
+	langCfg, ok := a.cfg.Languages[req.Language.String()]
 	if !ok {
-		return execution.ExecutionResult{}, errs.InvalidArgument(fmt.Sprintf("language: %s", tests.Language))
+		return execution.RawResults{}, errs.NotImplemented(fmt.Sprintf("language %s is not configured", req.Language.String()))
 	}
 
-	testsCode := tests.Code.String()
-
-	req := executionRequest{
-		Language: language,
-		Code:     code.String(),
-		Timeout:  a.sandbox.config.ContainerExecTimeout,
-		Tests:    &testsCode,
+	buildFiles, ok := layouts[req.Language]
+	if !ok {
+		return execution.RawResults{}, errs.NotImplemented(fmt.Sprintf("language %s is not supported yet", req.Language.String()))
 	}
 
-	execResult, err := a.sandbox.executeTests(ctx, req)
+	workDir, err := os.MkdirTemp(a.cfg.WorkRoot, workDirPattern)
 	if err != nil {
-		return execution.ExecutionResult{}, err
+		return execution.RawResults{}, errs.Internal("create work dir", err)
 	}
 
-	res := execution.NewResult(execResult.StdOut, execResult.StdErr, execResult.Duration)
+	defer func() {
+		if rmErr := os.RemoveAll(workDir); err != nil {
+			logger.From(ctx).Error("remove work dir", logger.Err(rmErr))
+		}
+	}()
 
-	return res, nil
+	if err := writeFiles(workDir, buildFiles(req)); err != nil {
+		return execution.RawResults{}, err
+	}
+
+	var raw execution.RawResults
+	if len(langCfg.CompileCmd) > 0 {
+		compile, cErr := a.runStep(ctx, stepSpec{
+			Image:           langCfg.Image,
+			Cmd:             langCfg.CompileCmd,
+			Env:             langCfg.Env,
+			WorkDir:         workDir,
+			WritableWorkDir: true,
+			Timeout:         a.cfg.CompileTimeout,
+			MemoryMB:        a.cfg.CompileMemoryMB,
+		})
+		if cErr != nil {
+			return execution.RawResults{}, fmt.Errorf("compile step: %w", cErr)
+		}
+
+		raw.Compile = &compile
+
+		if compile.TimedOut || compile.OOMKilled || compile.ExitCode != 0 {
+			return raw, nil
+		}
+	}
+
+	run, rErr := a.runStep(ctx, stepSpec{
+		Image:    langCfg.Image,
+		Cmd:      langCfg.RunCmd,
+		Env:      langCfg.Env,
+		WorkDir:  workDir,
+		Timeout:  a.cfg.timeLimit(req.Limits.TimeLimit),
+		MemoryMB: a.cfg.memoryMB(req.Limits.MemoryMB),
+	})
+	if rErr != nil {
+		return execution.RawResults{}, fmt.Errorf("run step: %w", rErr)
+	}
+
+	raw.Run = &run
+
+	return raw, nil
+}
+
+func writeFiles(dir string, files map[string]string) error {
+	if err := os.Chmod(dir, 0o777); err != nil { //nolint:gosec // изолированный временный каталог
+		return errs.Internal("chmod work dir", err)
+	}
+
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil { //nolint:gosec // должен читаться из контейнера
+			return errs.Internal(fmt.Sprintf("write %s", name), err)
+		}
+	}
+
+	return nil
+}
+
+func (a *Adapter) Close(_ context.Context) error {
+	return a.docker.Close()
 }

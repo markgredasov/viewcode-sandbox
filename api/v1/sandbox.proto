@@ -1,0 +1,68 @@
+syntax = "proto3";
+
+package executions.v1;
+
+option go_package = "github.com/markgredasov/viewcode-sandbox/pkg/api/sandbox/v1;sandboxv1";
+
+service ExecutionService {
+    rpc Execute(ExecuteRequest) returns (ExecuteResponse);
+}
+
+enum Language {
+    LANGUAGE_UNSPECIFIED = 0;
+    LANGUAGE_GO = 1;
+    LANGUAGE_PYTHON = 2;
+    LANGUAGE_JAVA = 3;
+    LANGUAGE_CPP = 4;
+    LANGUAGE_JAVA_SCRIPT = 5;
+    LANGUAGE_TYPE_SCRIPT = 6;
+    LANGUAGE_CSHARP = 7;
+    LANGUAGE_KOTLIN = 8;
+    LANGUAGE_SWIFT = 9;
+    LANGUAGE_RUST = 10;
+}
+
+message ExecuteRequest {
+    Language language = 1;
+    string source_code = 2;
+    string tests_code = 3;
+    int32 expected_tests = 4;
+    Limits limits = 5;
+}
+
+message Limits {
+    int32 time_limit_ms = 1;
+    int32 memory_limit_mb = 2;
+}
+
+enum Verdict {
+    VERDICT_UNSPECIFIED = 0;
+    VERDICT_ACCEPTED = 1;
+    VERDICT_WRONG_ANSWER = 2;
+    VERDICT_COMPILATION_ERROR = 3;
+    VERDICT_RUNTIME_ERROR = 4;
+    VERDICT_TIME_LIMIT_EXCEEDED = 5;
+    VERDICT_MEMORY_LIMIT_EXCEEDED = 6;
+    VERDICT_OUTPUT_LIMIT_EXCEEDED = 7;
+}
+
+message ExecuteResponse {
+    Verdict verdict = 1;
+    int32 passed = 2;
+    int32 total = 3;
+    repeated TestResult tests = 4;
+    string compile_output = 5;
+    string runtime_output = 6;
+}
+
+enum TestStatus {
+    TEST_STATUS_UNSPECIFIED = 0;
+    TEST_STATUS_PASSED = 1;
+    TEST_STATUS_FAILED = 2;
+    TEST_STATUS_NOT_RUN = 3;
+}
+
+message TestResult {
+    int32 index = 1;
+    TestStatus status = 2;
+}

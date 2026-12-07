@@ -1,42 +1,40 @@
-package handler_executions
+package executionhandler
 
 import (
-	"net/http"
+	"context"
+	"time"
 
-	"github.com/markgredasov/viewcode-sandbox/internal/model"
-	"github.com/markgredasov/viewcode-sandbox/internal/platform/logger"
-	"github.com/markgredasov/viewcode-sandbox/internal/server/http/request"
-	"github.com/markgredasov/viewcode-sandbox/internal/server/http/response"
+	errs "github.com/markgredasov/viewcode-platform/errors"
+
+	"github.com/markgredasov/viewcode-sandbox/internal/domain/execution"
+	sandboxv1 "github.com/markgredasov/viewcode-sandbox/pkg/api/v1"
 )
 
-// Execute 		godoc
-// @Summary 	Запустить код
-// @Description Запускает код для выбранной задачи и языка
-// @Tags 		Executions
-// @Accept 		json
-// @Produce 	json
-// @Param 		RequestBody		body		ExecuteDTORequest			true	"Request body"
-// @Success		200  			{object} 	ExecuteDTOResponse		 			"Результаты прохождения тестов"
-// @Failure 	400  			{object} 	response.ErrorResponse 				"Ошибка при валидации запроса / создании модели исполнения"
-// @Failure 	404  			{object} 	response.ErrorResponse 				"Верификация для выбранного языка/проблемы не существует"
-// @Failure 	500  			{object} 	response.ErrorResponse 				"Внутренняя ошибка сервера"
-// @Router 		/executions 	[post]
-func (h *Handler) Execute(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	log := logger.FromContext(ctx)
-	responseHandler := response.NewHTTPResponseHandler(log, w)
-
-	var req ExecuteDTORequest
-	if err := request.DecodeAndValidate(r, &req); err != nil {
-		responseHandler.ErrorResponse(err, err.Error())
-		return
+func (h *Handler) Execute(ctx context.Context, req *sandboxv1.ExecuteRequest) (*sandboxv1.ExecuteResponse, error) {
+	if req == nil {
+		return nil, errs.InvalidArgument("request is empty")
 	}
 
-	execution, err := h.executionsService.Execute(ctx, model.NewUUID().String(), req.ProblemID, req.Language, req.Code)
+	limits, err := execution.NewLimits(time.Duration(req.Limits.GetTimeLimitMs())*time.Millisecond, int64(req.Limits.GetMemoryLimitMb()))
 	if err != nil {
-		responseHandler.ErrorResponse(err, err.Error())
-		return
+		return nil, err
 	}
 
-	responseHandler.JSONResponse(fromModelToDTO(execution), http.StatusOK)
+	language, err := fromGrpcLanguage(req.GetLanguage())
+	if err != nil {
+		return nil, err
+	}
+
+	execReq, err := execution.NewRequest(language, req.GetSourceCode(),
+		req.GetTestsCode(), req.GetExpectedTests(), limits)
+	if err != nil {
+		return nil, err
+	}
+
+	execution, err := h.service.Execute(ctx, execReq)
+	if err != nil {
+		return nil, err
+	}
+
+	return toResponse(execution)
 }

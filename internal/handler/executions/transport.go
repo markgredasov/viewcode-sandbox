@@ -1,33 +1,21 @@
-package handler_executions
+package executionhandler
 
 import (
 	"context"
-	"net/http"
 
-	"github.com/markgredasov/viewcode-sandbox/internal/model/execution"
-	server_http "github.com/markgredasov/viewcode-sandbox/internal/server/http/server"
+	"github.com/markgredasov/viewcode-sandbox/internal/domain/execution"
+	sandboxv1 "github.com/markgredasov/viewcode-sandbox/pkg/api/v1"
 )
 
 type Handler struct {
-	executionsService ExecutionsService
+	sandboxv1.UnimplementedExecutionServiceServer
+	service service
 }
 
-type ExecutionsService interface {
-	Execute(ctx context.Context, userID, problemID, language, code string) (execution.Execution, error)
+type service interface {
+	Execute(ctx context.Context, req execution.Request) (execution.Execution, error)
 }
 
-func New(executionsService ExecutionsService) *Handler {
-	return &Handler{
-		executionsService: executionsService,
-	}
-}
-
-func (h *Handler) Routes() []server_http.Route {
-	return []server_http.Route{
-		{
-			Method:  http.MethodPost,
-			Path:    "/executions",
-			Handler: h.Execute,
-		},
-	}
+func New(s service) *Handler {
+	return &Handler{service: s}
 }
